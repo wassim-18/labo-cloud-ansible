@@ -14,9 +14,11 @@ jobs:
       - name: Préparer Ansible sur la VM
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ansible-core
-          ansible-playbook --version
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          python3 -m venv "$RUNNER_TEMP/labo-venv"
+          "$RUNNER_TEMP/labo-venv/bin/python" -m pip install --disable-pip-version-check --retries 5 'ansible-core>=2.19,<2.20'
+          echo "$RUNNER_TEMP/labo-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/labo-venv/bin/ansible-playbook" --version
       - name: Déployer Apache et vérifier le résultat
         shell: bash
         env:
@@ -30,6 +32,8 @@ jobs:
             hosts: localhost
             connection: local
             gather_facts: false
+            vars:
+              ansible_python_interpreter: /usr/bin/python3
             become: true
             tasks:
               - name: Installer Apache sans démarrage automatique
