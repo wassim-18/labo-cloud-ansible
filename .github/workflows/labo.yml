@@ -1,0 +1,118 @@
+name: Labo cloud - Apache avec Ansible
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/labo.yml']
+permissions: {}
+jobs:
+  apache:
+    name: Déployer et vérifier Apache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Préparer Ansible sur la VM
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ansible-core
+          ansible-playbook --version
+      - name: Déployer Apache et vérifier le résultat
+        shell: bash
+        env:
+          ANSIBLE_NOCOLOR: '1'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          cat > labo-ansible.yml <<'PLAYBOOK'
+          ---
+          - name: Configurer Apache sur la VM Ubuntu
+            hosts: localhost
+            connection: local
+            gather_facts: false
+            become: true
+            tasks:
+              - name: Installer Apache sans démarrage automatique
+                ansible.builtin.apt:
+                  name: apache2
+                  state: present
+                  policy_rc_d: 101
+                notify: Redémarrer Apache
+
+              - name: Restreindre Apache à la boucle locale
+                ansible.builtin.copy:
+                  dest: /etc/apache2/ports.conf
+                  owner: root
+                  group: root
+                  mode: '0644'
+                  content: "Listen 127.0.0.1:8081\n"
+                notify: Redémarrer Apache
+
+              - name: Configurer l’hôte virtuel du labo
+                ansible.builtin.copy:
+                  dest: /etc/apache2/sites-available/000-default.conf
+                  owner: root
+                  group: root
+                  mode: '0644'
+                  content: |
+                    <VirtualHost 127.0.0.1:8081>
+                      ServerName localhost
+                      DocumentRoot /var/www/html
+                    </VirtualHost>
+                notify: Redémarrer Apache
+
+              - name: Déployer la page de validation
+                ansible.builtin.copy:
+                  dest: /var/www/html/index.html
+                  owner: root
+                  group: root
+                  mode: '0644'
+                  content: |
+                    <!doctype html>
+                    <html lang="fr"><meta charset="utf-8">
+                    <title>Labo cloud Ansible</title>
+                    <h1>Labo cloud Ansible : Apache fonctionne</h1>
+                    </html>
+
+              - name: Valider la configuration Apache
+                ansible.builtin.command: apache2ctl configtest
+                changed_when: false
+
+              - name: Appliquer les changements avant le test
+                ansible.builtin.meta: flush_handlers
+
+              - name: S'assurer qu'Apache est démarré
+                ansible.builtin.service:
+                  name: apache2
+                  state: started
+
+              - name: Tester le serveur HTTP depuis la VM
+                ansible.builtin.uri:
+                  url: http://127.0.0.1:8081/
+                  return_content: true
+                  status_code: 200
+                  use_proxy: false
+                register: page
+                until: page.status | default(0) == 200
+                retries: 5
+                delay: 1
+                failed_when: "'Labo cloud Ansible : Apache fonctionne' not in (page.content | default(''))"
+
+            handlers:
+              - name: Redémarrer Apache
+                ansible.builtin.service:
+                  name: apache2
+                  state: restarted
+          PLAYBOOK
+          ansible-playbook -i localhost, labo-ansible.yml | tee premier.log
+          ansible-playbook -i localhost, labo-ansible.yml | tee second.log
+          grep -Eq '^localhost[[:space:]]*:.*changed=[1-9][0-9]*[[:space:]]' premier.log
+          grep -Eq '^localhost[[:space:]]*:.*changed=0[[:space:]].*failed=0([[:space:]]|$)' second.log
+          curl --noproxy '*' --fail --silent --show-error http://127.0.0.1:8081/ |
+            grep -Fq 'Labo cloud Ansible : Apache fonctionne'
+          {
+            echo '## Résultat du labo'
+            echo '- Apache installé et page vérifiée localement (HTTP 200).'
+            echo '- Deuxième passage Ansible : aucun changement (changed=0).'
+            echo '- VM temporaire, sans adresse de service publique ni compte cloud.'
+          } >> "$GITHUB_STEP_SUMMARY"
